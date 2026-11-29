@@ -10,6 +10,8 @@ export default function DriverApprovals({ drivers = [], apiBase, token, api, onC
   const [query, setQuery] = useState('');
   const [busy, setBusy] = useState('');
   const [viewer, setViewer] = useState(null); // { driverId, docId, url, mime, loading, error }
+  const [reviewAction, setReviewAction] = useState(null);
+  const [reviewNote, setReviewNote] = useState('');
 
   const counts = useMemo(() => {
     const c = { all: drivers.length, pending: 0, approved: 0, rejected: 0 };
@@ -44,31 +46,19 @@ export default function DriverApprovals({ drivers = [], apiBase, token, api, onC
     }
   }
 
-  async function reviewDoc(driver, doc, status) {
-    let note = status === 'approved' ? 'Reviewed by admin' : '';
-    if (status === 'rejected') {
-      const reason = window.prompt(`Why is the ${DOC_LABELS[doc.kind] || doc.kind} rejected? The driver will see this reason.`);
-      if (reason === null) return;
-      if (!reason.trim()) { notify('Please give a short reason so the driver knows what to fix.'); return; }
-      note = reason.trim();
-    }
-    setBusy(doc._id);
-    try { const d = await api(`/admin/drivers/${driver._id}/documents/${doc._id}`, { method: 'PATCH', body: JSON.stringify({ status, note }) }); notify(d.message); await onChanged(); }
-    catch (e) { notify(e.message); }
-    finally { setBusy(''); }
-  }
+  function askReview(action) { setReviewNote(''); setReviewAction(action); }
 
-  async function reviewDriver(driver, decision) {
-    let note = '';
-    if (decision === 'rejected') {
-      const reason = window.prompt(`Why is ${driver.name}'s application rejected? The driver will see this reason.`);
-      if (reason === null) return;
-      if (!reason.trim()) { notify('Please give a short reason so the driver knows what to fix.'); return; }
-      note = reason.trim();
-    }
-    setBusy(driver._id);
-    try { const d = await api(`/admin/drivers/${driver._id}/decision`, { method: 'PATCH', body: JSON.stringify({ decision, note }) }); notify(d.message); await onChanged(); }
-    catch (e) { notify(e.message); }
+  async function submitReview() {
+    if (!reviewAction || busy) return;
+    if (reviewAction.status === 'rejected' && reviewNote.trim().length < 3) { notify('Please give a short reason so the driver knows what to fix.'); return; }
+    const targetId = reviewAction.doc?._id || reviewAction.driver._id;
+    setBusy(targetId);
+    try {
+      const result = reviewAction.doc
+        ? await api(`/admin/drivers/${reviewAction.driver._id}/documents/${reviewAction.doc._id}`, { method: 'PATCH', body: JSON.stringify({ status: reviewAction.status, note: reviewAction.status === 'approved' ? 'Reviewed by admin' : reviewNote.trim() }) })
+        : await api(`/admin/drivers/${reviewAction.driver._id}/decision`, { method: 'PATCH', body: JSON.stringify({ decision: reviewAction.status, note: reviewNote.trim() }) });
+      notify(result.message); setReviewAction(null); setReviewNote(''); await onChanged();
+    } catch (error) { notify(error.message); }
     finally { setBusy(''); }
   }
 
@@ -115,8 +105,8 @@ export default function DriverApprovals({ drivers = [], apiBase, token, api, onC
               <div className="dap-doc-actions">
                 {pill(doc.status)}
                 <button className="outline small" onClick={() => openDoc(d, doc)}><Eye size={14} /> View</button>
-                {doc.status !== 'approved' && <button className="primary small" disabled={busy === doc._id} onClick={() => reviewDoc(d, doc, 'approved')}>Approve</button>}
-                {doc.status !== 'rejected' && <button className="sos-button small" disabled={busy === doc._id} onClick={() => reviewDoc(d, doc, 'rejected')}>Reject</button>}
+                {doc.status !== 'approved' && <button className="primary small" disabled={busy === doc._id} onClick={() => askReview({ driver: d, doc, status: 'approved' })}>Approve</button>}
+                {doc.status !== 'rejected' && <button className="sos-button small" disabled={busy === doc._id} onClick={() => askReview({ driver: d, doc, status: 'rejected' })}>Reject</button>}
               </div>
             </div>;
           })}
@@ -127,9 +117,9 @@ export default function DriverApprovals({ drivers = [], apiBase, token, api, onC
         <footer className="dap-foot">
           {!ready && d.driverStatus !== 'approved' && <small className="dap-hint">To approve: {[d.unapprovedDocuments?.length ? `approve ${d.unapprovedDocuments.map(k => DOC_LABELS[k].toLowerCase()).join(', ')}` : '', !d.vehicleComplete ? 'driver must save vehicle details' : ''].filter(Boolean).join('; ')}.</small>}
           <div className="ride-actions">
-            {d.driverStatus !== 'approved' && <button className="primary small" disabled={!ready || busy === d._id} title={ready ? '' : 'Approve every document and the vehicle details first'} onClick={() => reviewDriver(d, 'approved')}><CheckCircle2 size={14} /> Approve driver</button>}
-            {d.driverStatus !== 'rejected' && <button className="outline small" disabled={busy === d._id} onClick={() => reviewDriver(d, 'rejected')}><XCircle size={14} /> Reject driver</button>}
-            {d.driverStatus === 'approved' && <button className="outline small" disabled={busy === d._id} onClick={() => reviewDriver(d, 'pending')}>Move back to pending</button>}
+            {d.driverStatus !== 'approved' && <button className="primary small" disabled={!ready || busy === d._id} title={ready ? '' : 'Approve every document and the vehicle details first'} onClick={() => askReview({ driver: d, status: 'approved' })}><CheckCircle2 size={14} /> Approve driver</button>}
+            {d.driverStatus !== 'rejected' && <button className="outline small" disabled={busy === d._id} onClick={() => askReview({ driver: d, status: 'rejected' })}><XCircle size={14} /> Reject driver</button>}
+            {d.driverStatus === 'approved' && <button className="outline small" disabled={busy === d._id} onClick={() => askReview({ driver: d, status: 'pending' })}>Move back to pending</button>}
           </div>
         </footer>
       </article>;
@@ -151,12 +141,13 @@ export default function DriverApprovals({ drivers = [], apiBase, token, api, onC
           {pill(vDoc.status)}
           <div className="ride-actions">
             {viewer.url && <button className="outline small" onClick={() => window.open(viewer.url, '_blank', 'noopener')}><ExternalLink size={14} /> Open in new tab</button>}
-            {vDoc.status !== 'approved' && <button className="primary small" disabled={busy === vDoc._id} onClick={() => reviewDoc(vDriver, vDoc, 'approved')}>Approve</button>}
-            {vDoc.status !== 'rejected' && <button className="sos-button small" disabled={busy === vDoc._id} onClick={() => reviewDoc(vDriver, vDoc, 'rejected')}>Reject</button>}
+            {vDoc.status !== 'approved' && <button className="primary small" disabled={busy === vDoc._id} onClick={() => askReview({ driver: vDriver, doc: vDoc, status: 'approved' })}>Approve</button>}
+            {vDoc.status !== 'rejected' && <button className="sos-button small" disabled={busy === vDoc._id} onClick={() => askReview({ driver: vDriver, doc: vDoc, status: 'rejected' })}>Reject</button>}
             <button className="outline small" onClick={closeViewer}>Close</button>
           </div>
         </footer>
       </div>
     </div>}
+    {reviewAction && <div className="dap-modal" role="alertdialog" aria-modal="true" aria-labelledby="dap-review-title" onClick={e => e.target === e.currentTarget && !busy && setReviewAction(null)}><section className="dap-review-confirm"><button className="icon-button" onClick={() => setReviewAction(null)} disabled={Boolean(busy)} aria-label="Close"><X/></button><span className="dap-review-icon"><TriangleAlert/></span><h3 id="dap-review-title">{reviewAction.status === 'approved' ? 'Confirm approval' : reviewAction.status === 'rejected' ? 'Reject application' : 'Return application to pending?'}</h3><p>{reviewAction.doc ? `${DOC_LABELS[reviewAction.doc.kind] || reviewAction.doc.kind} for ${reviewAction.driver.name}` : `${reviewAction.driver.name}’s driver application`}</p>{reviewAction.status === 'rejected' && <label>Reason for rejection<textarea value={reviewNote} onChange={event => setReviewNote(event.target.value.slice(0, 500))} rows={3} maxLength={500} placeholder="Tell the driver what needs correction" required/></label>}<footer><button className="outline small" onClick={() => setReviewAction(null)} disabled={Boolean(busy)}>Cancel</button><button className={reviewAction.status === 'rejected' ? 'sos-button small' : 'primary small'} onClick={submitReview} disabled={Boolean(busy)}>{busy ? 'Saving…' : reviewAction.status === 'approved' ? 'Approve' : reviewAction.status === 'rejected' ? 'Reject' : 'Return to pending'}</button></footer></section></div>}
   </div>;
 }
